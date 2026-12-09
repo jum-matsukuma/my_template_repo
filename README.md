@@ -190,6 +190,27 @@ CLI. Flags, output layout and the traps that cost real information live in
 **`.claude/commands/kaggle-research.md`** (how to run it) and
 **`.claude/skills/kaggle/kaggle-scraping.md`** (why, and what breaks).
 
+### 原文・返信・図の保存と日本語全訳
+
+Discussion本文と返信、Notebookコメント、解法Writeupを図付きMarkdownにまとめ、
+原文を残したまま日本語全訳とブラウザで読めるHTMLを作れる。
+
+```bash
+# kaggle-template/ の中身をプロジェクトへコピーした後
+python3 scripts/kaggle_research.py --comp <slug> --out research
+python3 scripts/research_ja.py prep --comp <slug> --out research --docs docs/research-ja
+python3 scripts/research_ja.py pending --out research --docs docs/research-ja
+```
+
+続いて **`/research-ja`** で1文書ずつ全文訳し、完了記録・索引・HTMLを生成する。
+`prep` 自体は翻訳モデルを呼ばない。原文更新をハッシュで検知し、再翻訳待ちに戻す。
+手動翻訳は対話中のエージェント、任意の日次翻訳はClaude CLIを使う。
+日次翻訳は `TRANSLATE_ENABLED=1` で有効化する（既定は無効）。
+
+保存先、差分判定、図と既存訳の保全、導入手順は
+[保存・翻訳ガイド](.claude/skills/kaggle/research-ja-translation.md) を参照。
+このリポジトリ内で試すときは `scripts/` を `kaggle-template/scripts/` に置き換える。
+
 ### Unattended daily fetch (optional)
 
 `.claude/ops/` runs that fetch on a schedule via launchd and publishes each day's

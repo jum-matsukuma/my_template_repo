@@ -244,3 +244,11 @@ cp -r .claude/skills/templates/competition .claude/skills/<competition-slug>
 日次で自動取得して draft PR にする仕組みが `.claude/ops/` にある（**opt-in**、
 `ops.conf` を作って `install.sh` を実行したときだけ動く）。詳細は
 `.claude/ops/README.md`。
+
+### Kaggle調査資料と日本語訳
+
+公開情報の取得後は `research_ja.py prep` で本文・返信・図を保存する。
+日本語全訳は `/research-ja`。原文更新はハッシュで追跡し、
+判断の根拠は `research/rendered/` に置く。手順は
+`.claude/skills/kaggle/research-ja-translation.md`。
+日次翻訳は任意導入で、`TRANSLATE_ENABLED=1` とClaude CLI認証が必要。

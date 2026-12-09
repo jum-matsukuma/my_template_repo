@@ -1,7 +1,7 @@
 #!/bin/bash
 # Generic daily ops runner, started by a macOS LaunchAgent.
 #
-#   run-daily.sh <job>        # job = research | factcheck | <your own>
+#   run-daily.sh <job>        # job = research | translate | factcheck | <your own>
 #
 # Why launchd rather than an in-session scheduler: launchd is one-per-machine,
 # so concurrent Claude Code sessions cannot double-run the job, and the schedule
@@ -40,7 +40,7 @@ echo "=== $JOB start $(date '+%F %T %Z') ==="
 TODAY="$(date +%Y-%m-%d)"
 if [[ "$TODAY" > "$STOP_DATE" ]]; then
   echo "past STOP_DATE ($STOP_DATE) - self-uninstalling LaunchAgents"
-  for j in research factcheck; do
+  for j in research factcheck translate; do
     launchctl bootout "gui/$UID_N/com.${PREFIX}.${j}" 2>/dev/null || true
     rm -f "$HOME/Library/LaunchAgents/com.${PREFIX}.${j}.plist"
   done
@@ -54,7 +54,7 @@ fi
 # or a Jina rate-limit backoff can legitimately run past any fixed age cutoff,
 # and stealing the lock from a job that is still working means two runs do
 # checkout/commit/push concurrently in one working tree.
-LOCKDIR="$OPS_DIR/locks/${JOB}.lockdir"
+LOCKDIR="$OPS_DIR/locks/repository.lockdir"
 if ! mkdir "$LOCKDIR" 2>/dev/null; then
   HOLDER="$(cat "$LOCKDIR/pid" 2>/dev/null || echo "")"
   if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null; then

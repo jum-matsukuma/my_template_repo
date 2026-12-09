@@ -33,7 +33,7 @@ STOP_DATE="2099-12-31"
 # because the whole point of the job is to make their changes reviewable in a
 # diff -- if that is too much for your situation, drop them here and keep only
 # the manifest, which still records that something changed.
-COMMIT_PATHS="research/discussions research/writeups research/kernel_comments research/manifest.json"
+COMMIT_PATHS="research/discussions research/writeups research/kernel_comments research/manifest.json research/rendered research/assets research/.jina_raw research/translate_manifest.json"
 
 # Extra flags for kaggle_research.py. Leave empty for full enumeration, which
 # is the safe default. --top-topics N is faster but builds a permanent blind
@@ -43,3 +43,22 @@ FETCH_ARGS=""
 # Optional: raises the r.jina.ai rate limit for writeup body fetches.
 # Leave unset to use the keyless tier. Never commit a real key.
 # JINA_API_KEY=""
+
+# Base branch used by translation PRs. Empty = origin's default branch.
+# Merge research PRs here before running the translation job.
+BASE_BRANCH=""
+
+# Render discussion bodies/replies/figures during the research job (no model).
+RENDER_ENABLED=1
+RENDER_ARGS=""
+
+# Japanese translation is opt-in; requires the authenticated Claude CLI.
+TRANSLATE_ENABLED=0
+JA_DIR="docs/research-ja"
+TRANSLATE_MAX_PER_RUN=20
+TRANSLATE_PREP_LIMIT=80
+TRANSLATE_ARGS=""
+TRANSLATE_HTML=1
+# Optional absolute destination for the browsable export.
+# TRANSLATE_HTML_DIR="/absolute/path/to/research-ja-html"
+# If you customize JA_DIR, update permissions.ask in .claude/settings.json too.

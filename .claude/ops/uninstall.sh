@@ -17,7 +17,7 @@ source "$CONF"
 
 UID_N="$(id -u)"
 AGENTS="$HOME/Library/LaunchAgents"
-JOBS=(research factcheck)
+JOBS=(research factcheck translate)
 [ $# -gt 0 ] && JOBS=("$@")
 
 for JOB in "${JOBS[@]}"; do

@@ -20,7 +20,7 @@ source "${CONF:?run via run-daily.sh}"
 : "${PREFIX:?ops.conf must set PREFIX}"
 OUT_DIR="${OUT_DIR:-research}"
 FETCH_ARGS="${FETCH_ARGS:-}"
-COMMIT_PATHS="${COMMIT_PATHS:-$OUT_DIR/discussions $OUT_DIR/writeups $OUT_DIR/manifest.json}"
+COMMIT_PATHS="${COMMIT_PATHS:-$OUT_DIR/discussions $OUT_DIR/writeups $OUT_DIR/kernel_comments $OUT_DIR/manifest.json $OUT_DIR/rendered $OUT_DIR/assets $OUT_DIR/.jina_raw $OUT_DIR/translate_manifest.json}"
 
 # ops.conf is *sourced*, which only creates shell variables. The fetcher reads
 # this from the environment, so without an explicit export a key set in
@@ -97,6 +97,22 @@ echo "[research] running $FETCHER for $COMP on $BRANCH"
 python3 "$FETCHER" --comp "$COMP" --out "$OUT_DIR" $FETCH_ARGS 2>&1 | tee "$SUMMARY" | tail -25
 FETCH_RC=${PIPESTATUS[0]}
 
+# Save readable English bodies and figures even when translation is disabled.
+# Rendering must not disguise an incomplete fetch.
+if [ "${RENDER_ENABLED:-1}" = "1" ]; then
+  RENDERER="$(dirname "$FETCHER")/research_ja.py"
+  if [ -f "$RENDERER" ]; then
+    # shellcheck disable=SC2086
+    python3 "$RENDERER" prep --comp "$COMP" --out "$OUT_DIR" \
+      --docs "${JA_DIR:-docs/research-ja}" ${RENDER_ARGS:-} 2>&1 | tee -a "$SUMMARY" | tail -15
+    RENDER_RC=${PIPESTATUS[0]}
+    [ "$RENDER_RC" -eq 0 ] || FETCH_RC=$RENDER_RC
+  else
+    echo "[research] missing renderer $RENDERER" | tee -a "$SUMMARY"
+    FETCH_RC=1
+  fi
+fi
+
 # --- is there anything to commit? ------------------------------------------
 CHANGED=0
 # shellcheck disable=SC2086
@@ -109,12 +125,17 @@ if [ "$CHANGED" = "0" ]; then
   exit "$FETCH_RC"
 fi
 
-# shellcheck disable=SC2086
-git add $COMMIT_PATHS 2>/dev/null
-git commit -q -m "chore(research): $COMP daily fetch $DATE [launchd]" || {
-  echo "[research] nothing staged"
-  exit "$FETCH_RC"
-}
+# Empty optional directories are not valid Git pathspecs. Scope the commit to
+# actual corpus files and tracked deletions, preserving unrelated staging.
+RESEARCH_PATHS=()
+for item in $COMMIT_PATHS; do
+  if [ -n "$(git ls-files --cached --others --exclude-standard -- "$item")" ]; then
+    RESEARCH_PATHS+=("$item")
+  fi
+done
+git add -A -- "${RESEARCH_PATHS[@]}" || exit 1
+git commit -q -m "chore(research): $COMP daily fetch $DATE [launchd]" \
+  -- "${RESEARCH_PATHS[@]}" || exit 1
 git push -q -u origin "$BRANCH" || { echo "[research] push failed (commit is local)"; exit 1; }
 echo "[research] pushed to $BRANCH"
 

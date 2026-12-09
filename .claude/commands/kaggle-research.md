@@ -1,15 +1,16 @@
 # /kaggle-research — 公開 notebook・discussion・コメント・writeup の差分取得
 
-公開情報を **公式 Kaggle CLI で差分取得**する。スクレイピングも delay も不要。
-writeup 本文だけは CLI に存在しないため外部リーダーを経由するが、
-**新規 writeup の検知は CLI だけで完結する**ので、外部サービスが落ちても
-「気づかない」ことは起きない。
+公開情報を公式 Kaggle CLI/SDKで差分取得し、本文・返信・図を読める形で保存する。
+Discussion本文とWriteup本文は外部Readerを使う。Writeupの自動発見は
+取得済みDiscussionに含まれるリンクが対象で、全Writeupの網羅は保証しない。
+レート制限時は待機・再試行する。
 
 ## Usage
 
 ```bash
 # 差分取得（既定で全スレッドを列挙する）
 python3 scripts/kaggle_research.py --comp <slug> --out research
+python3 scripts/research_ja.py prep --comp <slug> --out research --docs docs/research-ja
 
 # 取りこぼしの監査だけ（取得はしない）
 python3 scripts/kaggle_research.py --comp <slug> --out research --audit
@@ -33,7 +34,9 @@ python3 scripts/kaggle_research.py --comp <slug> --skip-comments --skip-writeups
 | kernel comments | 親 notebook の `lastRunTime` が変化 |
 | writeup | 本文 SHA が変化＝**その場で改訂された**（新規追加だけでなく編集も拾う） |
 
-状態は `research/manifest.json`。
+状態は `research/manifest.json`。レンダリングと訳出状態は
+`research/translate_manifest.json` に記録する。本文のみの編集を拾うには
+`research_ja.py prep --full` を実行する。
 
 ## 出力を読むときの注意
 
@@ -62,10 +65,14 @@ Kaggle の申告件数より取得数が少ないという意味。削除済み�
 ```
 research/
 ├── manifest.json               # 差分判定の状態・エラー・警告
-├── discussions/<id>.json       # 本文 + コメント全文（切り詰めなし）
+├── discussions/<id>.json       # 公式CLIの返信・メタデータ（本文を含まない場合あり）
 ├── notebooks/<ref>/            # ソース ← gitignore 推奨（他者の著作物）
 ├── kernel_comments/<ref>.json
-└── writeups/<user>__<slug>.md
+├── writeups/<key>.md
+├── .jina_raw/                  # Reader取得原データ
+├── rendered/<key>.md           # 英語本文 + 返信（Notebookはコメント欄）
+├── assets/<key>/               # 本文・返信中の図
+└── translate_manifest.json
 ```
 
 ## 取得後のアクション
@@ -74,6 +81,8 @@ research/
 2. 手法の分類・要点を `.claude/skills/<comp>/existing-solutions.md` に反映する。
    **コードの丸写しはしない** — ライセンスを確認し、要約と分類に留める
 3. 採用候補は `EXPERIMENT_LOG.md` の Next Steps へ
+4. 日本語全訳が必要なら `/research-ja` を実行する。
+   [保存・翻訳フロー](../skills/kaggle/research-ja-translation.md) を参照。
 
 ## 規約
 

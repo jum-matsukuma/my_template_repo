@@ -22,6 +22,7 @@ mkdir -p "$AGENTS" "$OPS_DIR/logs"
 
 # job:hour:minute -- stagger jobs so they never contend for the same lock.
 JOBS=("research:3:3" "factcheck:5:5")
+[ "${TRANSLATE_ENABLED:-0}" != "1" ] || JOBS+=("translate:4:4")
 WANTED=("$@")
 
 for spec in "${JOBS[@]}"; do

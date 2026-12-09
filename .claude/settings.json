@@ -1,6 +1,7 @@
 {
   "permissions": {
     "defaultMode": "acceptEdits",
+    "ask": ["Read(./docs/research-ja/**)"],
     "allow": [
       "Read",
       "Bash(npm test)",
