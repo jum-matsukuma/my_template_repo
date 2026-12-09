@@ -1,6 +1,10 @@
 {
   "permissions": {
     "defaultMode": "acceptEdits",
+    "ask": [
+      "Read(./docs/research-ja/**)",
+      "Read(./docs/*-ja/**)"
+    ],
     "allow": [
       "Read",
       "Bash(npm test)",
@@ -31,10 +35,6 @@
       "Bash(bash .claude/scripts/codex-run.sh:*)",
       "Bash(codex --version)",
       "WebFetch(domain:github.com)"
-    ],
-    "ask": [
-      "Read(./docs/research-ja/**)",
-      "Read(./docs/*-ja/**)"
     ]
   },
   "statusLine": {
@@ -46,7 +46,10 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "bash .claude/hooks/pr-review-nudge.sh" }
+          {
+            "type": "command",
+            "command": "bash .claude/hooks/pr-review-nudge.sh"
+          }
         ]
       }
     ],
@@ -54,14 +57,20 @@
       {
         "matcher": "Edit|Write",
         "hooks": [
-          { "type": "command", "command": "bash .claude/hooks/format.sh" }
+          {
+            "type": "command",
+            "command": "bash .claude/hooks/format.sh"
+          }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "bash .claude/hooks/notify.sh" }
+          {
+            "type": "command",
+            "command": "bash .claude/hooks/notify.sh"
+          }
         ]
       }
     ]

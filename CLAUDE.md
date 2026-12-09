@@ -245,10 +245,10 @@ cp -r .claude/skills/templates/competition .claude/skills/<competition-slug>
 `ops.conf` を作って `install.sh` を実行したときだけ動く）。詳細は
 `.claude/ops/README.md`。
 
-取得した英語原文の**日本語全訳（図つき）**を作る層が `research_ja.py` と
-`.claude/ops/translate.sh`（`/research-ja`）。手順・落とし穴・分離の理由は
-`.claude/skills/kaggle/research-ja-translation.md`。
+### Kaggle調査資料と日本語訳
 
-> **根拠にするのは英語原文 `research/rendered/*.md`。** `docs/research-ja/` の訳文は
-> 人間向けで `permissions.ask` 付き — 自分の判断では取りに行かない（ユーザーが明示的に
-> 指示したなら承認して読んでよい）。
+公開情報の取得後は `research_ja.py prep` で本文・返信・図を保存する。
+日本語全訳は `/research-ja`。原文更新はハッシュで追跡し、
+判断の根拠は `research/rendered/` に置く。手順は
+`.claude/skills/kaggle/research-ja-translation.md`。
+日次翻訳は任意導入で、`TRANSLATE_ENABLED=1` とClaude CLI認証が必要。

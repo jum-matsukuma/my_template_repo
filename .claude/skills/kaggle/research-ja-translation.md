@@ -1,165 +1,96 @@
-# 公開情報の日本語訳レイヤ（人間用）
+# 原文・返信・図と日本語全訳
 
-`kaggle_research.py` が取ってきた英語の公開情報に対して、**図つきの日本語全訳**を
-生成する層。`research_ja.py` と `.claude/ops/translate.sh` が担当する。
+## 保存先と役割
 
-## 鉄則: 原文と訳文の役割は分離する
-
-| ディレクトリ | 言語 | 誰が読むか | 位置づけ |
-|---|---|---|---|
-| `research/rendered/` | 英語 | **エージェント** | 正典。判断の根拠にしてよいのはこちらだけ |
-| `research/assets/` | — | 両方 | 図（バイナリ、言語非依存） |
-| `docs/research-ja/` | 日本語 | **人間だけ** | 二次的な派生物。エージェントは読まない |
-
-**なぜ分けるか。** 訳文は損失のある派生物である。エージェントが訳文を引用すると、
-著者が書いた内容ではなく訳者の解釈が下流のすべての判断に伝播し、しかも
-**それが起きたことは誰にも分からない**。1文字の訳ミスがコンペ戦略の前提になっても、
-遡って気づく手段がない。だから「なるべく原文を見る」という運用ルールではなく、
-機械的に一段挟んである:
-
-1. **`.claude/settings.json` の `permissions.ask`** に `Read(./docs/research-ja/**)`。
-2. 各訳文の冒頭に `<!-- HUMAN-ONLY-TRANSLATION ... -->` マーカーと、
-   対応する英語原文へのパス。`research_ja.py index` が毎回入れ直すので、
-   翻訳エージェントが書き忘れても必ず付く。
-3. `docs/research-ja/README.md`（索引）の冒頭にも同じ注意書き。
-
-### 何を止めていて、何を止めていないか
-
-止めたいのは「**エージェントがタスク遂行中に、自分の判断で訳文を根拠にしに行くこと**」
-であって、ユーザーの指示ではない。`deny` ではなく `ask` を使っているのはそのため:
-
-| 状況 | 挙動 |
+| パス | 内容 |
 |---|---|
-| エージェントが自分の判断で読もうとする | 確認プロンプトが出る。ユーザーは断れるし、エージェント側も「原文で足りるのでは」と考え直す機会になる |
-| ユーザーが明示的に「この訳文を読んで」と指示した | 承認すれば読める。**これは想定内の使い方** |
-| 無人実行（`claude -p` / サブエージェント / launchd） | 承認する人がいないので**拒否される**（実測で確認済み） |
+| `research/discussions/` | Discussionの公式CLI取得JSON |
+| `research/kernel_comments/` | NotebookコメントのSDK取得JSON（親投稿と返信） |
+| `research/writeups/` | WriteupのReader取得Markdown |
+| `research/.jina_raw/` | Discussion本文のReader取得原データ |
+| `research/rendered/` | 本文・返信をまとめた英語Markdown。分析時の参照先 |
+| `research/assets/<key>/` | 本文と返信中の図。原文・訳文で共有 |
+| `research/translate_manifest.json` | 原文ハッシュ、訳出状態、取得エラー・警告 |
+| `docs/research-ja/` | 人間向け日本語全訳と索引 |
 
-`deny` にすると3つ目だけでなく2つ目まで塞がり、ユーザーが明示的に指示しても読めなく
-なる。それは目的ではない。
+`kaggle-template/scripts/` をコピーすると `scripts/` に配置される。
+テンプレート内で試す場合はコマンドの `scripts/` を `kaggle-template/scripts/` にする。
+Python標準ライブラリとcurlを使用する。取得にはKaggle CLI 2.2以上と認証が必要。
+SDKヘルパー `kaggle_topic_json.py` は取得スクリプトと同じ場所へコピーする。
 
-人間が訳文を読むのは当然自由。**エージェントに内容を渡したいだけなら英語原文の方を
-指す**のが最短で、承認も要らない。
-
-## パイプライン
+## 手動フロー
 
 ```bash
-COMP=<slug>
+# 原データを取得
+python3 scripts/kaggle_research.py --comp <slug> --out research
 
-# 1) 取得（既存フロー。これが英語原文の供給元）
-python3 scripts/kaggle_research.py --comp $COMP --out research
+# 本文を取得し、返信を連結、図を保存（モデルは使わない）
+python3 scripts/research_ja.py prep --comp <slug> --out research --docs docs/research-ja
 
-# 2) 翻訳元のレンダリング（決定的、モデルなし）
-python3 scripts/research_ja.py prep --comp $COMP --out research --docs docs/research-ja
-
-# 3) 未訳の確認
+# 未訳・原文更新済みの文書を確認
 python3 scripts/research_ja.py pending --out research --docs docs/research-ja
-
-# --- ここで1ファイル1エージェントで翻訳（translate.sh が自動でやる） ---
-
-# 4) 索引の再生成 + HUMAN-ONLY マーカーと図パスの補正
-python3 scripts/research_ja.py index --comp $COMP --out research --docs docs/research-ja
-
-# 5) ブラウザで読めるHTML（図込み・ダーク/ライト対応）
-python3 scripts/research_ja.py html --out research --docs docs/research-ja \
-        --dest ~/Downloads/$COMP-research-ja
 ```
 
-日次で回すなら `.claude/ops/ops.conf` に `TRANSLATE_ENABLED=1` を書いて
-`./install.sh` を実行する（既定は off。1文書1エージェントでトークンを使うため）。
-
-## prep が作るもの — 本文の末尾にコメントが付いた1枚の文書
-
-`prep` は1スレッドを**1ファイル**にまとめる。ここが要点で、
-
-```
-# <タイトル>
-> 著者 / 投稿日 / votes / コメント数
-> 原文URL
----
-<本文（表・数式・コードブロック・図をそのまま）>
----
-## Comments (n)
-### <著者> — <日付> (votes n)
-<返信本文>
-```
-
-返信スレッドを別ファイルにせず本文の末尾に連結してある。実際に効く情報
-——「この投稿のこのハイパラは間違い」「その後こう直した」——は3つ下の返信に
-書かれていることが多く、別ファイルにすると読まれないため。
-
-## なぜ本文取得に r.jina.ai が要るのか
-
-- `kaggle competitions topics show --format json` が返すのは
-  **`id` / `title` / `authorName` / `commentCount` / `votes` / `postDate` と返信だけ**で、
-  **本文（トピック本体）が入っていない**（実測）。
-- プレーンテキスト形式にすると本文は出るが、**表の構造が潰れ、図が消える**。
-- `https://r.jina.ai/<discussion URL>` は表・画像URL込みの Markdown を返す。認証不要。
-  ただし返信は取れない。
-
-したがって **本文 = jina / 返信・メタデータ = 公式 CLI** の二経路。writeup 本文は
-`kaggle_research.py` が既に jina で取っているので、`prep` は再取得しない。
-
-## 翻訳対象の選び方
-
-**既定は「取得済みのもの全部」**。writeup 全件 ＋ discussion スレッド全件で、
-votes による足切りもタイトルによる選別もしない。
-
-理由は2つある。
-
-1. `kaggle_research.py` は既に**全スレッドを列挙して取得している**（全件列挙が既定、
-   `--top-topics` の方がオプトイン）。ここで絞るのは、取得コストは払ったうえで
-   「これは誰にも読ませない」と決めることに等しい。
-2. **Kaggle CLI の payload には本文が入っていない**（`id` / `title` / `authorName` /
-   `commentCount` / `votes` / `postDate` と返信だけ）。本文は `prep` が jina で
-   レンダリングして初めてリポジトリに入る。つまりレンダリングされなかったスレッドは
-   **英語ですら本文が存在しない**。選定で落とすことは、訳文だけでなく
-   エージェント用コーパスにも穴を空けることになる。
-
-### 絞るのではなく、順序で効かせる
-
-全件やると数が多い（活発なコンペで 150〜250 スレッド）。そこはフィルタではなく
-**並び順**で処理している:
-
-1. 順位付きの解法 writeup（`rank_of()` がタイトルから順位を取れるもの）
-2. それ以外を votes 降順
-
-`--limit` / `TRANSLATE_MAX_PER_RUN` で打ち切っても、**価値の高い方から**処理されて
-残りは次回以降に回る。だから「全部」が無謀ではなく単に時間のかかる作業になる。
-日次 20件なら 250 スレッドで 10 晩程度、ただし読みたいものは初日か2日目に出揃う。
+続いて `/research-ja` に従って1文書ずつ翻訳する。翻訳はPythonスクリプト自身ではなく、
+対話中のエージェントまたは任意導入のClaude CLIが行う。
+`.claude/ops/translate-prompt.md` が翻訳規約の正本。
+本文・返信を全文訳し、見出し階層・表・図・コード・数値を保存する。要約に置き換えない。
 
 ```bash
---writeups-only       # 解法 writeup に絞る
---min-votes 10        # --writeups-only と併用。votes 10 以上の一般スレッドも残す
---topic 733154        # 個別に強制追加（繰り返し可）
---skip-writeups       # writeup を除外（discussion のみ）
---limit N             # この実行での jina 取得回数の上限
---full                # キャッシュを無視して再レンダリング
+# 1文書の翻訳が完了するたびに実行
+python3 scripts/research_ja.py mark --out research --docs docs/research-ja --key <key>
+
+# 索引と図パスを整え、HTMLを出力
+python3 scripts/research_ja.py index --comp <slug> --out research --docs docs/research-ja
+python3 scripts/research_ja.py html --out research --docs docs/research-ja --dest /absolute/path/to/export
 ```
 
-`--all-topics` は受理するが何もしない（全件が既定になる前の指定方法。既存の
-`ops.conf` が渡していても壊れないようにしてある）。
+`mark` は見出し階層・表の行数・図・コードの一致を確認してから完了状態を記録する。
+これは構造の検査であり、訳の意味や全文性を完全に保証するものではない。
+`html` は図をコピーし、壊れたローカル参照があれば非ゼロ終了する。
 
-## 落とし穴（すべて実害があったもの）
+## 差分と対象範囲
 
-- **画像URLに `(` `)` が入る**（`.../image (4).png`）。素朴な `\(([^)]+)\)` は
-  途中で切れ、404 の JSON エラーページを `.png` として保存してしまう。開くまで
-  成功に見える。`find_images()` は括弧の対応を数え、保存後にマジックナンバーで
-  画像であることを検証する。
-- **図のファイル名は連番にしない。** URL のハッシュにしてある。連番だと著者が
-  図を1枚挿入しただけで以降が全部ずれ、挿入前に書いた訳文の図が黙って別の図を
-  指す。ハッシュなら動かない。
-- **図のパスは翻訳エージェントに計算させない。** 原文からは `../assets/...`、
-  訳文からは `../../research/assets/...` になるが、これは `index` が決定的に
-  書き換える。プロンプトは「画像行は1文字も変えずにコピーせよ」と指示している。
-  この種の機械的な変換をモデルにやらせると、8割正解という最悪の正答率になる。
-- **翻訳は1文書1エージェント。** バッチで渡すと、ターンが減ったところで勝手に
-  要約を始める。それはこの仕組みが防ごうとしている唯一の失敗そのもの。
-- **再訳の前に出力先ファイルを消す。** `docs/research-ja/**` は Read 禁止だが、
-  Write は「既存ファイルは一度 Read してから」を要求する。消してから書かせる。
-- 訳出済みかどうかは**原文の sha** で判定する。返信が1件付けば sha が変わり、
-  索引に `⚠️ 原文更新 (再訳待ち)` が立つ。
+- 既定は取得済みの全Discussion・Writeup・Notebookコメント。
+- Notebookはコメント欄を文書化する。Notebookの実行出力やソース全体の翻訳は対象外。
+- 本文の表・図を保つためDiscussion本文はReader (`r.jina.ai`)、返信は公式CLIを使う。
+  NotebookコメントはSDK JSONから親投稿と入れ子返信を連結する。
+- 原文ハッシュが変わると `pending` に再登場する。本文だけの編集はコメント数では
+  検知できないため、定期的に `prep --full` を実行する。
+- `--limit N` はReaderアクセス回数の上限。処理済みキャッシュを使い、次回に続きを処理する。
+- `--writeups-only` は解法投稿とWriteupに限定し、Notebookコメントを除外する。
+- `--skip-writeups` は独立したWriteupを除外する。
+- Writeup発見は取得済みDiscussionに含まれるリンクが対象。
+  `/writeups/<user>/<slug>` と `/competitions/<comp>/writeups/<slug>` に対応する。
+  Kaggleに存在する全Writeupの網羅を保証するものではない。
+- APIが本文を公開しないコメントと、通信失敗は区別する。取得manifestの
+  `limitations` / `errors` と、翻訳manifestの `warnings` / `errors` を確認する。
 
-## 著作権
+## 図と既存訳を壊さない
 
-他者の著作物の翻訳。索引と各ファイルに原文URLと著者名を必ず併記している。
-引用・再配布時は Kaggle の規約と各投稿のライセンスに従うこと。
+図の保存名はURLのハッシュを使う。挿入で連番がずれることはない。
+括弧入りの画像URLを扱い、保存後に画像ヘッダーを確認する。
+旧図は再翻訳待ちの訳文が参照する可能性があるため、自動削除しない。
+図パスの変更はモデルに任せず `index` で行う。
+再訳時は既存訳を退避し、新しい訳が成功して `mark` が通るまで保管する。
+
+## 原文と訳文
+
+判断の根拠は `research/rendered/` の原文に置く。訳文には原文へのリンクと
+`HUMAN-ONLY-TRANSLATION` マーカーを付ける。
+Claude Codeでは既定の `permissions.ask` に `Read(./docs/research-ja/**)` を設定している。
+ユーザーから訳文を読む指示がある場合はその指示を優先する。
+この権限設定はClaude Code向けで、他のエージェントに同じ強制力を保証しない。
+出力先を変更する場合は設定側のパスも合わせる。
+
+## 日次翻訳（任意）
+
+`.claude/ops/ops.conf` に `TRANSLATE_ENABLED=1` を設定してから
+`.claude/ops/install.sh` で登録する。Claude CLIの認証が必要。
+1文書1プロセスで訳し、既定は1回20件まで。成功済みは次回スキップする。
+失敗した訳文は以前のものへ戻し、非ゼロ終了してその日を完了扱いにしない。
+新しい取得物は研究用draft PRをマージしてから翻訳ジョブのbaseへ供給する。
+設定例・登録・停止は [opsのREADME](../../ops/README.md) を参照する。
+
+原文・図・翻訳の権利は原著者に帰属する。出典URLと著者情報を残し、
+公開・再配布する場合は元資料のライセンスに従う。

@@ -24,8 +24,7 @@ the source has is a failed run, not a shorter one.
 - Keep every table, with the same rows and columns. Translate the cell text;
   leave numbers alone.
 - **Do not translate code.** Code blocks, identifiers, file paths, CLI flags,
-  library names, metric names and column names stay verbatim in English. You may
-  translate a comment *inside* a code block if it is prose.
+  library names, metric names and column names stay verbatim in English. Keep comments inside code blocks unchanged as well.
 - **Copy every image line character-for-character**, including its path
   (`![...](../assets/...)`). Keep it in the same position in the document. The
   paths are rewritten automatically afterwards — if you "fix" them, you break
@@ -53,16 +52,11 @@ the body it belongs to. Translate it as `## コメント欄` at the end of your
 output, keeping one `###` heading per comment with the author, date and votes
 unchanged.
 
-Two allowances, and only these two:
-
-- If a comment is purely congratulatory ("great work!", "congrats!"), you may
-  drop it — but then state at the top of `## コメント欄` how many were dropped
-  and why, e.g. `技術的な内容を含むコメントはなく、10件はすべて祝辞でした。`
-- If the source has no `## Comments` section, omit `## コメント欄` entirely.
-
-Anything with technical content — a correction, a hyperparameter, a follow-up
-question the author answered — gets translated in full. Those replies are
-frequently where the post's actual errata live.
+Translate every reply, including congratulatory replies; preserve one heading
+per comment. If the source has no `## Comments` section, omit `## コメント欄`.
+Technical corrections, hyperparameters and follow-up questions must all remain.
+The `mark` command checks heading levels, table rows, figures and code blocks
+before recording completion. Preserve these structures exactly.
 
 ## Register
 

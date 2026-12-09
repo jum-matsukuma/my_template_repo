@@ -23,18 +23,13 @@ Removal, which you should do the day the competition ends:
 
 | job | default time | what it does |
 |---|---|---|
-| `research` | 03:03 | `kaggle_research.py` differential fetch → commit → draft PR |
-| `translate` | 04:04 | render → per-document translating agent → Japanese docs → draft PR |
+| `research` | 03:03 | CLI/SDK取得 → 原文・返信・図の保存 → draft PR |
+| `translate` | 04:04 | 日本語全訳 → 索引・HTML → draft PR（任意導入） |
 | `factcheck` | 05:05 | deterministic ground truth → scoped agent → commit |
 
-`run-daily.sh <job>` is the entry point for all of them; it dispatches to
-`<job>.sh`. Add your own by dropping in a `myjob.sh` and adding it to
-`OPS_JOBS` in `jobs.def` — that one list is what install, uninstall and the
-auto-stop loop all read, so a job cannot end up registered by one and forgotten
-by another.
-
-`translate` is **off by default**: it is the only job that spends model tokens
-per document. Set `TRANSLATE_ENABLED=1` in `ops.conf` and re-run `./install.sh`.
+`run-daily.sh <job>` is the entry point for these jobs; it dispatches to `<job>.sh`.
+Add your own job by dropping in a `myjob.sh` and adding it to `JOBS` in
+`install.sh`.
 
 ## Why launchd, and not an in-session scheduler
 
@@ -54,8 +49,9 @@ keychain access for the Kaggle and GitHub credentials.
 
 These exist because each one has a matching failure story.
 
-- **Atomic lock.** `mkdir` on a lockdir, with a 3-hour staleness reclaim. Two
-  runs cannot overlap even if one hangs.
+- **Repository lock.** All jobs share one atomic lockdir. A live holder is
+  never reclaimed based on elapsed time; research and translation cannot
+  checkout different branches concurrently. A busy job makes the other skip.
 - **Per-day dedup.** A `.state-<job>` file holds the last completed date, so a
   manual run plus the scheduled run does not double-commit.
 - **Sync in first.** `git pull --rebase --autostash` before doing anything,
@@ -68,11 +64,6 @@ These exist because each one has a matching failure story.
 - **The factcheck agent has no Bash and no Task.** It reads, searches and
   edits. It cannot run training code, submit, or spawn subagents. The wrapper
   does the git work, where it is auditable.
-- **The translate agent gets one document at a time.** Same tool restrictions,
-  plus a per-document turn budget. An agent handed the whole batch starts
-  summarizing when it runs low on turns — which is the single failure the job
-  exists to prevent — and a crash at document 30 of 48 would lose the 29
-  finished translations.
 
 ## The PR flow
 
@@ -97,44 +88,37 @@ is a deleted comment. Occasionally it is the fetcher losing content, which is
 exactly the failure that motivated the check — an earlier tool returned 15
 comments where Kaggle showed 64, and nothing announced it.
 
-## The translation layer, and why it is quarantined
+## 原文・返信・図と日本語訳
 
-`translate` produces Japanese full translations of **every** discussion thread and
-writeup the fetcher tracks, with the original figures downloaded and the reply
-thread attached to the end of the body it belongs to. It is for **humans**.
+researchジョブは既定で `research_ja.py prep` も実行し、原文Markdown・図・
+Readerの原データと訳出manifestを保存する。`RENDER_ENABLED=0` で従来の取得だけにできる。
+既存のops.confを使う場合は、`COMMIT_PATHS` に `research/rendered research/assets
+research/.jina_raw research/translate_manifest.json` を追加する。
 
-Nothing is filtered: the fetch already enumerated the whole corpus, and the Kaggle
-CLI payload carries no post body, so a thread that is never rendered has no body in
-the repo in either language. Volume is absorbed by ordering — ranked writeups
-first, then by votes — so `TRANSLATE_MAX_PER_RUN` caps a night's cost without
-deciding what gets read. On a busy competition expect 150-250 documents and about
-ten nights at the default 20/night, with the ones worth reading landing first.
+翻訳はClaude CLIへの認証が必要。次をops.confに設定してから `./install.sh` を再実行する。
+既定は無効なので、テンプレートをコピーしただけではモデルを呼ばない。
 
-    research/rendered/     English.  Agent-facing. The canonical text.
-    research/assets/       Figures.  Referenced by both sides.
-    docs/research-ja/      Japanese. HUMAN-FACING ONLY.
+```bash
+TRANSLATE_ENABLED=1
+TRANSLATE_MAX_PER_RUN=20
+TRANSLATE_PREP_LIMIT=80
+# BASE_BRANCH="your-research-base"  # 空ならoriginの既定ブランチ
+```
 
-A translation is a lossy derivative. An agent that cites one inherits a
-translator's paraphrase instead of what the author wrote, and nothing
-downstream announces the substitution — a single mistranslated hyperparameter
-becomes a premise nobody can trace back. So the separation is mechanical, not a
-convention people are asked to remember:
+原文のresearch PRをbaseへマージしてから翻訳する。translationジョブはbaseまたは
+既存の翻訳PRブランチから始めるため、未マージのresearch PRを自動的には取り込まない。
+手動の単発翻訳は `.claude/commands/research-ja.md` に従う。
 
-1. `.claude/settings.json` puts `Read(./docs/research-ja/**)` in `permissions.ask`.
-   What that blocks is an agent *deciding on its own* to read a translation: the
-   attempt becomes a prompt you have to approve. If you asked for it, approve it.
-   An unattended run has nobody to ask and is refused — measured, not assumed.
-2. Every generated file carries a `<!-- HUMAN-ONLY-TRANSLATION -->` marker with
-   the path of its English original. `research_ja.py index` re-asserts the
-   marker on every run, so it does not depend on the translating agent
-   remembering to emit it.
-3. The index and the PR body say the same thing in the place someone would
-   actually be standing when they get it wrong.
+1文書ずつ全文訳し、原文のハッシュが変わった文書だけ再訳する。
+失敗した文書は以前の訳を復元する。途中まで成功した成果は保存するが、非ゼロ終了し
+その日は未完了として再試行できる。`mark` は構造を検査し、意味の正しさは保証しない。
+HTMLは既定で `~/Downloads/<PREFIX>-research-ja/` に出力する。
+`TRANSLATE_HTML_DIR` で変更できる。
 
-Read the translations yourself freely. When an agent needs the *substance*, point
-it at `research/rendered/<key>.md` — that is the sanctioned path and it needs no
-approval. The prompt is not there to stop you; it is there so that "the agent read
-a translation" is always a decision someone made, never a default.
+手動でジョブを起動する場合も `bash .claude/ops/run-daily.sh translate` を使う。
+`uninstall.sh` は翻訳ジョブも解除する。設定だけでなく登録も解除したいときは
+`./uninstall.sh translate` を実行する。
 
-Details, including the failure modes behind each design choice, are in
-`.claude/skills/kaggle/research-ja-translation.md`.
+出力パスの `JA_DIR` を変更したらClaude Codeの `permissions.ask` も合わせる。
+原文を分析の根拠にし、訳文は人間向けの派生物として出典を添える。
+詳しくは [保存・翻訳ガイド](../skills/kaggle/research-ja-translation.md)。

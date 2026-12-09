@@ -43,7 +43,7 @@ JA_DIR="${JA_DIR:-docs/research-ja}"
 TRANSLATE_ARGS="${TRANSLATE_ARGS:-}"
 MAX_PER_RUN="${TRANSLATE_MAX_PER_RUN:-20}"
 PREP_LIMIT="${TRANSLATE_PREP_LIMIT:-80}"
-TRANSLATE_PATHS="${TRANSLATE_PATHS:-$JA_DIR $OUT_DIR/rendered $OUT_DIR/assets $OUT_DIR/translate_manifest.json}"
+TRANSLATE_PATHS="${TRANSLATE_PATHS:-$JA_DIR $OUT_DIR/rendered $OUT_DIR/assets $OUT_DIR/.jina_raw $OUT_DIR/translate_manifest.json}"
 OPS_DIR="${OPS_DIR:-$REPO/.claude/ops}"
 PROMPT_FILE="$OPS_DIR/translate-prompt.md"
 
@@ -55,8 +55,8 @@ TOOL="scripts/research_ja.py"
 [ -f "$TOOL" ] || { echo "[translate] no research_ja.py found under $REPO"; exit 1; }
 
 if ! command -v claude >/dev/null 2>&1; then
-  echo "[translate] claude CLI not on PATH; skipping"
-  exit 0
+  echo "[translate] claude CLI not on PATH; translation cannot run"
+  exit 1
 fi
 
 # --- branch FIRST, then render and translate -------------------------------
@@ -77,8 +77,14 @@ if [ "$ORIG_BRANCH" = "HEAD" ]; then
 fi
 
 DATE="$(date +%F)"
-BASE="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
-BASE="${BASE:-main}"
+# Follow the configured research base, otherwise the remote default branch.
+BASE="${BASE_BRANCH:-}"
+if [ -z "$BASE" ]; then
+  BASE="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
+  BASE="${BASE:-main}"
+fi
+git rev-parse --verify -q "origin/$BASE" >/dev/null \
+  || { echo "[ops] origin/$BASE does not exist (set BASE_BRANCH in ops.conf)"; exit 1; }
 BRANCH="ops/translate-${PREFIX}-$DATE"
 
 # A week of daily translations belongs in one reviewable thread, not seven
@@ -111,8 +117,21 @@ elif git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   git checkout -q -b "$BRANCH" "origin/$BRANCH" || exit 1
   CREATED_BRANCH=1
 else
-  git checkout -q -b "$BRANCH" "origin/$BASE" 2>/dev/null || git checkout -q -b "$BRANCH" || exit 1
+  # No bare fallback: `git checkout -b "$BRANCH"` with no start point
+  # branches from whatever HEAD happens to be at 03:00, i.e. the
+  # developer's feature branch, and the draft PR then carries all of
+  # that WIP. Refuse instead, the way factcheck.sh already does.
+  git checkout -q -b "$BRANCH" "origin/$BASE" 2>/dev/null \
+    || { echo "[translate] cannot branch from origin/$BASE"; exit 1; }
   CREATED_BRANCH=1
+fi
+
+# An open translation PR can outlive several merged research updates. Refresh
+# its source corpus before calculating pending documents; stop on conflicts.
+if ! git merge --no-edit "origin/$BASE"; then
+  git merge --abort 2>/dev/null || true
+  echo "[translate] cannot merge origin/$BASE; resolve the translation branch"
+  exit 1
 fi
 
 # --- layer 1: deterministic render (body + figures + comment thread) --------
@@ -123,25 +142,39 @@ python3 "$TOOL" prep --comp "$COMP" --out "$OUT_DIR" --docs "$JA_DIR" \
 # Kept so the run does not report success after a render that partly failed;
 # run-daily.sh only stamps the day complete on rc=0, so a retry can still run.
 PREP_RC=${PIPESTATUS[0]}
+JOB_RC=$PREP_RC
+FAILED=0
 
-PENDING="$(python3 "$TOOL" pending --out "$OUT_DIR" --docs "$JA_DIR" \
-             --porcelain --limit "$MAX_PER_RUN" 2>/dev/null)"
+PENDING=""
+if [ "$PREP_RC" -eq 0 ]; then
+  PENDING="$(python3 "$TOOL" pending --out "$OUT_DIR" --docs "$JA_DIR" \
+               --porcelain --limit "$MAX_PER_RUN")" || exit 1
+fi
 
 if [ -z "$PENDING" ]; then
   echo "[translate] every rendered document already has a current translation"
 else
   # --- layer 2: one bounded agent per document ------------------------------
   # No Bash and no Task: it reads one English file and writes one Japanese file.
-  # Read on $JA_DIR is denied repo-wide, so an existing translation is removed
-  # first -- Write refuses to overwrite a file the agent has not read, and the
-  # agent is not allowed to read this one.
+  # Read on $JA_DIR goes through permissions.ask, so an unattended agent cannot
+  # read an existing translation -- and Write refuses to overwrite a file the
+  # agent has not read. The existing file therefore has to go, but it is moved
+  # aside rather than deleted: an agent that fails (max-turns, error, empty
+  # write) would otherwise leave a good translation destroyed AND have the
+  # deletion staged into the nightly commit by `git add -A` below.
   mkdir -p "$JA_DIR"
   N=0
   while IFS=$'\t' read -r KEY SRC DEST; do
     [ -n "$KEY" ] || continue
     N=$((N + 1))
     echo "[translate] ($N) $KEY"
-    rm -f "$DEST"
+    BACKUP=""
+    if [ -s "$DEST" ]; then
+      BACKUP="$(mktemp)"
+      mv "$DEST" "$BACKUP"
+    else
+      rm -f "$DEST"
+    fi
     PROMPT="$(sed -e "s|@@SRC@@|$SRC|g" -e "s|@@DEST@@|$DEST|g" "$PROMPT_FILE")"
     claude -p "$PROMPT" \
       --permission-mode acceptEdits \
@@ -149,24 +182,40 @@ else
       --disallowedTools Bash Task WebSearch WebFetch \
       --max-turns 30 \
       --add-dir "$REPO" </dev/null 2>&1 | tail -5
+    AGENT_RC=${PIPESTATUS[0]}
     # </dev/null matters: without it the agent inherits the here-string feeding
     # this while-loop, consumes the remaining pending lines as its own stdin,
     # and the loop silently translates exactly one document per run.
-    if [ -s "$DEST" ]; then
-      python3 "$TOOL" mark --out "$OUT_DIR" --key "$KEY" >/dev/null
+    if [ "$AGENT_RC" -eq 0 ] && [ -s "$DEST" ] && \
+       python3 "$TOOL" mark --out "$OUT_DIR" --docs "$JA_DIR" --key "$KEY" >/dev/null; then
       echo "[translate]     wrote $DEST"
+      [ -n "$BACKUP" ] && rm -f "$BACKUP"
     else
-      echo "[translate]     FAILED: $DEST was not written (will retry next run)"
+      FAILED=1
+      rm -f "$DEST"
+      if [ -n "$BACKUP" ]; then
+        mv "$BACKUP" "$DEST"
+        echo "[translate]     FAILED: agent wrote nothing; restored previous $DEST"
+      else
+        echo "[translate]     FAILED: $DEST was not written (will retry next run)"
+      fi
     fi
   done <<< "$PENDING"
+  # Commit completed documents so the next run starts clean, but report the
+  # batch as failed so run-daily.sh does not stamp it complete.
+  [ "$FAILED" -eq 0 ] || JOB_RC=1
 fi
 
 # --- index + optional HTML export ------------------------------------------
-python3 "$TOOL" index --comp "$COMP" --out "$OUT_DIR" --docs "$JA_DIR" 2>&1 | tail -3
+if [ "$JOB_RC" -eq 0 ]; then
+  python3 "$TOOL" index --comp "$COMP" --out "$OUT_DIR" --docs "$JA_DIR" 2>&1 | tail -3
+  [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+fi
 
 HTML_DIR="${TRANSLATE_HTML_DIR:-$HOME/Downloads/${PREFIX}-research-ja}"
-if [ "${TRANSLATE_HTML:-1}" = "1" ]; then
+if [ "$JOB_RC" -eq 0 ] && [ "${TRANSLATE_HTML:-1}" = "1" ]; then
   python3 "$TOOL" html --out "$OUT_DIR" --docs "$JA_DIR" --dest "$HTML_DIR" 2>&1 | tail -2
+  [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 fi
 
 # --- commit; the agent has no Bash by design -------------------------------
@@ -176,23 +225,26 @@ fi
 if git diff --quiet HEAD -- $TRANSLATE_PATHS 2>/dev/null \
    && [ -z "$(git ls-files --others --exclude-standard -- $TRANSLATE_PATHS 2>/dev/null)" ]; then
   echo "[translate] no changes to commit"
-  exit "$PREP_RC"
+else
+  # Optional paths such as assets may never have existed in a text-only corpus.
+  # Include present paths and tracked deletions, and exclude unrelated staging.
+  COMMIT_PATHS=()
+  for item in $TRANSLATE_PATHS; do
+    if [ -n "$(git ls-files --cached --others --exclude-standard -- "$item")" ]; then
+      COMMIT_PATHS+=("$item")
+    fi
+  done
+  git add -A -- "${COMMIT_PATHS[@]}" || exit 1
+  git commit -q -m "docs(research-ja): daily translation $DATE [launchd]" \
+    -- "${COMMIT_PATHS[@]}" || exit 1
 fi
 
-# A bare `git commit` commits the WHOLE INDEX, not the paths staged above. If a
-# concurrent interactive session left anything staged, an unattended run adopts
-# it -- observed in the wild: a nightly job authored 2 files and committed 1073,
-# sweeping in another session's work under a message that described neither.
-# The pathspec makes the commit contain exactly what this job produced.
-# shellcheck disable=SC2086
-git add -A $TRANSLATE_PATHS 2>/dev/null
-# shellcheck disable=SC2086
-if ! git commit -q -m "docs(research-ja): daily translation $DATE [launchd]" \
-     -- $TRANSLATE_PATHS; then
-  echo "[translate] nothing staged"
-  exit "$PREP_RC"
+# Always retry publishing existing local commits after a failed push, even if
+# this run generated no new bytes.
+if [ -z "$(git rev-list "origin/$BASE..HEAD")" ]; then
+  echo "[translate] no translation commits to publish"
+  exit "$JOB_RC"
 fi
-
 if ! git push -q -u origin "$BRANCH"; then
   echo "[translate] push failed (commit is local on $BRANCH)"
   exit 1
@@ -201,29 +253,32 @@ echo "[translate] pushed to $BRANCH"
 
 STATUS="$(python3 "$TOOL" pending --out "$OUT_DIR" --docs "$JA_DIR" 2>&1 | head -12)"
 if command -v gh >/dev/null 2>&1; then
+  BODY_FILE="$(mktemp)"
+  {
+    printf '%s\n' "Kaggle公開情報の日本語全訳（本文・返信・図）。"
+    printf '\n%s\n' "索引: $JA_DIR/README.md"
+    printf '%s\n' "HTML: $HTML_DIR/index.html"
+    printf '%s\n' "原文: $OUT_DIR/rendered/ （分析時はこちらを参照）"
+    printf '%s\n' "出典・著者情報を保持。翻訳と原図の権利は原著者に帰属する。"
+    printf '\n```\n%s\n```\n' "$STATUS"
+  } > "$BODY_FILE"
   if ! gh pr view "$BRANCH" >/dev/null 2>&1; then
-    gh pr create --draft --base "$BASE" \
-      --title "docs(research-ja): $COMP 日本語訳" \
-      --body "$(printf '%s\n\n```\n%s\n```\n' \
-"公開ディスカッション/解法 writeup の**日本語訳（図つき）**。\`.claude/ops/translate.sh\` が日次で追記する。
-
-- 索引: \`$JA_DIR/README.md\`（ブラウザ版は \`$HTML_DIR/index.html\`）
-- **この訳文は人間の読者専用**。エージェントが読むのは英語原文 \`$OUT_DIR/rendered/*.md\` の方で、
-  \`.claude/settings.json\` の \`permissions.ask\` により、エージェントが自分の判断で
-  訳文を読もうとすると確認が入る（無人実行は承認者がいないので拒否）。
-- 図は \`$OUT_DIR/assets/<key>/\` に保存し、原文と訳文の両方から相対パスで参照している。
-- 返信スレッドは各本文の末尾に「コメント欄」として連結済み。
-
-翻訳は他者の著作物の派生物。引用時は原文リンクと著者名を必ず併記すること。" "$STATUS")" \
-      >/dev/null 2>&1 && echo "[translate] draft PR opened" \
-      || echo "[translate] gh pr create failed (branch is pushed; open it by hand)"
+    if gh pr create --draft --base "$BASE" \
+        --title "docs(research-ja): $COMP 日本語訳" --body-file "$BODY_FILE"; then
+      echo "[translate] draft PR opened"
+    else
+      echo "[translate] PR creation failed; next run will retry"
+      JOB_RC=1
+    fi
   else
-    gh pr comment "$BRANCH" --body "$(printf '%s\n\n```\n%s\n```\n' \
-      "翻訳 $DATE" "$STATUS")" >/dev/null 2>&1 \
-      && echo "[translate] appended status to existing PR"
+    if ! gh pr comment "$BRANCH" --body-file "$BODY_FILE"; then
+      echo "[translate] PR status update failed"
+      JOB_RC=1
+    fi
   fi
+  rm -f "$BODY_FILE"
 fi
 
 # A render that failed part way must not mark the day complete, or the retry
 # never runs and the gap is invisible.
-exit "$PREP_RC"
+exit "$JOB_RC"

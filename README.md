@@ -190,42 +190,33 @@ CLI. Flags, output layout and the traps that cost real information live in
 **`.claude/commands/kaggle-research.md`** (how to run it) and
 **`.claude/skills/kaggle/kaggle-scraping.md`** (why, and what breaks).
 
-### Japanese translations, for humans only
+### 原文・返信・図の保存と日本語全訳
+
+Discussion本文と返信、Notebookコメント、解法Writeupを図付きMarkdownにまとめ、
+原文を残したまま日本語全訳とブラウザで読めるHTMLを作れる。
 
 ```bash
-python3 scripts/research_ja.py prep  --comp <slug> --out research --docs docs/research-ja
-python3 scripts/research_ja.py index --comp <slug> --out research --docs docs/research-ja
-python3 scripts/research_ja.py html  --out research --docs docs/research-ja --dest ~/Downloads/ja
+# kaggle-template/ の中身をプロジェクトへコピーした後
+python3 scripts/kaggle_research.py --comp <slug> --out research
+python3 scripts/research_ja.py prep --comp <slug> --out research --docs docs/research-ja
+python3 scripts/research_ja.py pending --out research --docs docs/research-ja
 ```
 
-Renders **every** fetched thread and writeup to markdown, downloads their figures,
-glues the reply thread onto the end of the body, and hands one document at a time
-to a translating agent. Output is a full translation — not a summary — with the
-figures in their original positions and a browsable HTML export.
+続いて **`/research-ja`** で1文書ずつ全文訳し、完了記録・索引・HTMLを生成する。
+`prep` 自体は翻訳モデルを呼ばない。原文更新をハッシュで検知し、再翻訳待ちに戻す。
+手動翻訳は対話中のエージェント、任意の日次翻訳はClaude CLIを使う。
+日次翻訳は `TRANSLATE_ENABLED=1` で有効化する（既定は無効）。
 
-Nothing is filtered out: the fetcher already enumerated the whole corpus, and the
-Kaggle CLI payload carries no post body, so a thread left unrendered has no body in
-the repo in *either* language. Volume is handled by ordering instead — ranked
-solution writeups first, then by votes — so a capped run does the valuable end
-first and the tail drains behind it.
-
-The two corpora are kept apart on purpose: agents read the English
-(`research/rendered/`), humans read the Japanese (`docs/research-ja/`), and
-`.claude/settings.json` puts the Japanese side behind an **`ask` rule**, so an agent
-reaching for a translation on its own initiative has to surface that decision to you
-first — and an unattended run, having nobody to ask, is refused outright.
-A translation is a lossy derivative; an agent that cites one silently substitutes a
-translator's paraphrase for what the author wrote. See
-**`.claude/commands/research-ja.md`** (how to run it) and
-**`.claude/skills/kaggle/research-ja-translation.md`** (why, and what breaks).
+保存先、差分判定、図と既存訳の保全、導入手順は
+[保存・翻訳ガイド](.claude/skills/kaggle/research-ja-translation.md) を参照。
+このリポジトリ内で試すときは `scripts/` を `kaggle-template/scripts/` に置き換える。
 
 ### Unattended daily jobs (optional)
 
-`.claude/ops/` runs the fetch, the translation and a documentation fact-check on a
-schedule via launchd, publishing each day's diff as a **draft PR**. Opt-in —
-nothing is scheduled until you create `ops.conf` and run `install.sh`, and the
-translate job additionally needs `TRANSLATE_ENABLED=1` because it is the only one
-that spends model tokens per document. Setup, safety properties and teardown are in
+`.claude/ops/` runs research, optional Japanese translation and documentation
+fact-checks via launchd, publishing results as draft PRs. Nothing is scheduled
+until you create `ops.conf` and run `install.sh`; translation additionally requires
+`TRANSLATE_ENABLED=1`. Setup, safety properties and teardown are in
 **`.claude/ops/README.md`**.
 
 ### Example Instructions for Claude Code

@@ -2,6 +2,15 @@
 
 This template provides a complete setup for Kaggle competition development using the MyTools environment.
 
+## 公開情報の保存と日本語全訳
+
+`scripts/kaggle_research.py`（CLI/SDK取得）と `scripts/research_ja.py`
+（本文・返信・図の保存、訳出状態、索引・HTML）を同梱している。
+`scripts/kaggle_topic_json.py` も同じディレクトリへコピーする。
+全文翻訳は対話中のエージェント、任意の日次翻訳はClaude CLIで行う。
+手順は元テンプレートの `.claude/commands/research-ja.md` と
+`.claude/skills/kaggle/research-ja-translation.md` を参照する。
+
 ## Quick Start
 
 1. **Copy template to new competition directory:**

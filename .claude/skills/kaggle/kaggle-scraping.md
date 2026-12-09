@@ -1,10 +1,11 @@
 # Kaggle 公開情報の取得
 
-**結論から: notebook・discussion・コメントは公式 Kaggle CLI で全部取れる。Playwright は要らない。**
+**結論から: notebook・discussion・コメントは公式 Kaggle CLI / SDK で取れる。**
+**ただし notebook の public score だけは CLI にも無く、ブラウザ駆動（Playwright）が要る。**
 
 かつては Kaggle が JS SPA であることを理由にブラウザレンダリングが必須だったが、
 CLI 2.2 以降は背後の API を正式に叩ける。実測で確認済み（下表）。
-唯一の例外は **writeup 本文**で、ここだけレンダラが要る。
+Discussion本文とWriteup本文は表・図を保つためReaderで取得し、返信の公式取得結果と結合する。
 
 ## 取得対象 × 手段（実測済み）
 
@@ -13,11 +14,12 @@ CLI 2.2 以降は背後の API を正式に叩ける。実測で確認済み（�
 | notebook ソース | `kaggle kernels pull <ref> -p <dir>` | ✅ |
 | notebook 一覧 | `kaggle kernels list --competition <slug> -p N --page-size 50 --csv` | ✅ 全ページ列挙可 |
 | discussion 一覧 | `kaggle competitions topics list <slug> -p N -s new --format json` | ✅ 全ページ列挙可 |
-| discussion 本文+コメント | `kaggle competitions topics show <id> --format json` | ✅ 切り詰めなし |
-| **kernel コメント** | `kaggle kernels topics list <ref>` → `kaggle kernels topics show <topic_id>` | ✅ |
+| discussion 返信・メタデータ | `kaggle competitions topics show <id> --format json` | ✅ 本文はReaderで補う |
+| **kernel コメント** | CLI `kernels topics list` → SDK `forums_topic_show` | ✅ ルート本文を含む |
 | **writeup 本文** | ❌ CLI に存在しない | → r.jina.ai |
+| **notebook の public score** | ❌ CLI に存在しない（下記） | → Playwright（reader は不可） |
 
-これらは `kaggle-template/scripts/kaggle_research.py` に実装済み。
+これらは `scripts/kaggle_research.py` に実装済み（雛形は `kaggle-template/scripts/`）。
 個別に叩く前にまずそれを使うこと。
 
 ## 落とし穴（すべて実害があったもの）
@@ -27,14 +29,17 @@ CLI 2.2 以降は背後の API を正式に叩ける。実測で確認済み（�
 プレーン出力は**コメント本文を切り詰める**。同一スレッドで実測すると
 プレーン 2253 バイト / JSON 4522 バイト。JSON なら 1700 字級の本文も完全に返る。
 
-### 2. `kernels topics` の存在を忘れない
+### 2. kernel topic の詳細だけは公式 SDK を使う
 
-kernel のコメントは `kagglesdk` の `list_comments` を直接叩いても取れるが、
-**返信ツリーを辿らないので大幅に取りこぼす**。実測: 同一 notebook で
-kagglesdk 3 件 / CLI 10 件。コンペ全体では kagglesdk 経由で 1050 notebook から
-15 件しか拾えず、実際には 64 件以上あった。
+スレッドの列挙と件数確認は `kaggle kernels topics list <ref>` を使う。ただし
+CLI 2.2.4 の `kernels topics show --format json` は topic の `content` を射影せず、
+Notebookコメントのルート投稿本文が落ちる。返信0件・申告1件のスレッドが0件取得に
+見えていたのはこのため。
 
-`kernels topics show` は "all its comments in tree form" を返す。こちらを使う。
+詳細取得はCLIと同じ公式パッケージの `KaggleApi.forums_topic_show()` を使う。
+返り値のtopicがルート投稿、commentsが返信ツリーである。topicの`content`を保存し、
+comments内の`replies`も再帰的に数える。旧 `list_comments` の直呼びは返信ツリーを
+辿らず取りこぼすため使わない。`scripts/kaggle_topic_json.py` がこの差を吸収する。
 
 ### 3. 件数を必ず自己検証する
 
@@ -49,12 +54,65 @@ kagglesdk 3 件 / CLI 10 件。コンペ全体では kagglesdk 経由で 1050 no
 実例: 158 スレッド中 43 件しか追跡しておらず、上位陣との差を説明する情報が
 見落とし側にあった。**全ページ列挙を既定にする。**
 
-### 5. レートリミット
+### 5. notebook の score は CLI から取れない（が、人間には最初に見えている）
+
+`kernels list` が返すのは **`ref` / `title` / `author` / `lastRunTime` / `totalVotes` の
+5 つだけ**で、`--format csv` でも `json` でも変わらない（CLI 2.2.3 で実測）。
+一方 `--sort-by scoreDescending` は受理されるので、**API 側は score を持っている**。
+つまり CLI から取れるのは順序だけで、値は取れない。
+
+votes と score は別の情報で、一致もしない（実測: votes 422 の notebook が 33.89、
+votes 182 の notebook が 11.67）。どちらも取っておく。
+
+値は notebook ページに表示されている。取り方は2つあり、**既定は Playwright**。
+
+**なぜ reader ではなく Playwright なのか（実測）。** 最初は writeup 本文と同じ
+r.jina.ai で実装したが、400 本規模のバックフィル中に全件が 403 で落ちた:
+
+```
+AbuseAlleviationError: Anonymous access to domain www.kaggle.com blocked
+until Tue Sep 01 2026 17:20:52 GMT due to previous abuse found on
+https://www.kaggle.com/code/<別人>/...:
+Suspicious action: Request to local network: http://127.0.0.1:7860/
+```
+
+こちらのレート超過ではなく、他人の notebook が reader の不正検知に触れた結果、
+匿名利用者に対して kaggle.com 全体が約1時間ブロックされたもの。`--sleep` では避けられない。
+
+ページを自分で開けばこの共倒れは無く、第三者に URL も渡さず、score を数値で取れる。
+ページの view-model (`GetKernelViewModel`) を傍受する:
+
+```
+kernel.bestPublicScore          -> 32.22
+bestSubmissionScore.scoreFormatted / .kernelVersionNumber
+submission.scoreFormatted
+```
+
+`kaggle_research.py` の `scores_via_playwright()` がこれをやる（ブラウザは
+バッチ全体で1つ）。reader 版の `fetch_kernel_score()` も残してあり、
+`--score-via-reader` で切り替わる。Playwright が入っていなければ自動でそちらに落ちる。
+
+準備: `uv sync --extra kaggle` と `playwright install chromium`（どちらも無償）。
+
+> **旧 `fetch_discussions.py` を復活させる話ではない。** discussion と notebook ソースは
+> 今も公式CLI/SDKが正で、Playwrightが要るのは **scoreという公式取得面に存在しない1面だけ**。
+> 取りこぼしの前科があったのは「内部 API で discussion を列挙する」旧実装であって、
+> ここでやっているのは1ページを開いて自分の view-model を読むことに限られる。
+
+**取得失敗と「score が無い notebook」を混同しないこと。** どちらも「値が無い」に
+見えるが、前者を後者として記録すると score を持つ notebook に「score なし」が
+焼き付く。ページが描画された印（`Competition Notebook` など）を先に確認し、
+無ければ値ではなくエラーを返している。
+
+score の鮮度は `lastRunTime` で判定する（再実行しない限り score は動かない）。
+初回は全 notebook 分の reader 取得が要るが、以降は動いたものだけになる。
+
+### 6. レートリミット
 
 60 件を超える連続取得で 429 が出る。トピック取得の間に 4 秒、
 Jina 経由は 6 秒空ける。
 
-## writeup — 唯一レンダラが要る対象
+## writeup と score — レンダラが要る2つの対象
 
 CLI に writeup サブコマンドは無い（`competitions pages` は overview 系のみ）。
 生 `curl` は 8.7KB の JS シェルしか返さず本文は入っていない。
@@ -89,7 +147,7 @@ writeup の 400 バイトの Cookie バナーを「取得成功」として保�
 
 ## 公式 CLI と Jina が両方使えなくなったら
 
-この節は「二度と Playwright を書かなくて済むように」ではなく、
+この節は「（discussion 取得のために）二度と Playwright を書かなくて済むように」ではなく、
 **本当に必要になった時に一から調べ直さなくて済むように**残してある。
 
 - Kaggle の内部エンドポイントは `https://www.kaggle.com/api/i/<Service>`
@@ -122,3 +180,12 @@ writeup の 400 バイトの Cookie バナーを「取得成功」として保�
 （`research/rendered/*.md`）だけ**、日本語訳（`docs/research-ja/`）は人間専用。
 訳文は `.claude/settings.json` の `permissions.ask` に入っていて、エージェントが
 自分の判断で開こうとすると確認が入る（無人実行は承認者がいないので拒否される）。
+
+## 原文・返信・図と日本語訳
+
+`research_ja.py prep` がDiscussion本文をReaderで取得し、公式CLIの返信を連結する。
+NotebookコメントはSDK取得済みJSONから親投稿と入れ子返信を文書化する。
+図の保存、日本語全訳、原文更新の検知、HTML出力は
+[research-ja-translation.md](research-ja-translation.md) を参照。
+Writeupの発見はDiscussion内のリンクに限られる。従来形式に加えて
+`/competitions/<comp>/writeups/<slug>` 形式にも対応するが、全Writeupの網羅は保証しない。

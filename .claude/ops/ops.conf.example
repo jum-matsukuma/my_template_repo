@@ -33,7 +33,7 @@ STOP_DATE="2099-12-31"
 # because the whole point of the job is to make their changes reviewable in a
 # diff -- if that is too much for your situation, drop them here and keep only
 # the manifest, which still records that something changed.
-COMMIT_PATHS="research/discussions research/writeups research/kernel_comments research/manifest.json"
+COMMIT_PATHS="research/discussions research/writeups research/kernel_comments research/manifest.json research/rendered research/assets research/.jina_raw research/translate_manifest.json"
 
 # Extra flags for kaggle_research.py. Leave empty for full enumeration, which
 # is the safe default. --top-topics N is faster but builds a permanent blind
@@ -44,55 +44,24 @@ FETCH_ARGS=""
 # Leave unset to use the keyless tier. Never commit a real key.
 # JINA_API_KEY=""
 
-# --- translate job (日本語訳) ----------------------------------------------
-#
-# Off by default: it is the only daily job that spends model tokens per
-# document, so opting in should be a decision rather than a template default.
-# Turn it on, then re-run ./install.sh to register the LaunchAgent.
+# Base branch used by translation PRs. Empty = origin's default branch.
+# Merge research PRs here before running the translation job.
+BASE_BRANCH=""
+
+# Render discussion bodies/replies/figures during the research job (no model).
+RENDER_ENABLED=1
+RENDER_ARGS=""
+
+# Japanese translation is opt-in; requires the authenticated Claude CLI.
 TRANSLATE_ENABLED=0
-
-# Where the Japanese translations land. HUMAN-FACING ONLY -- agents read the
-# English originals under $OUT_DIR/rendered/ instead, and .claude/settings.json
-# denies Read on this directory to keep that mechanical. See .claude/ops/README.md.
 JA_DIR="docs/research-ja"
-
-# How many documents a single nightly run translates. Each one is a separate
-# bounded agent taking roughly 1-3 minutes, so 20 is about 20-60 minutes of
-# wall clock at 04:04. This is the per-night cost dial.
-#
-# The default scope is the WHOLE discussion corpus, which on a busy competition
-# is 150-250 threads, so do the division: at 20/night a full backlog takes some
-# 10 nights. That is survivable because the queue is ordered writeups-first --
-# the threads worth reading are translated on the first night or two and the
-# long tail fills in behind them. Raise it if the machine is idle anyway.
 TRANSLATE_MAX_PER_RUN=20
-
-# How many discussion pages a single run renders through r.jina.ai. Rendering is
-# cheap but rate-limited at roughly 6s each, so 80 is about 8 minutes. Rendering
-# runs ahead of translation on purpose: the rendered English is useful to agents
-# immediately, whether or not a translation has caught up with it yet.
 TRANSLATE_PREP_LIMIT=80
-
-# Extra flags for `research_ja.py prep`. The default is EVERYTHING the fetcher
-# tracks: every writeup, and every discussion thread, with no vote threshold.
-# The fetcher already paid to enumerate them all, and a thread that is never
-# rendered has no post body in the corpus at all -- the Kaggle CLI payload
-# carries only metadata and replies -- so excluding one is deciding nobody will
-# ever read it.
-#
-# Narrow it only if you have a reason:
-#   TRANSLATE_ARGS="--writeups-only"                  # solution writeups only
-#   TRANSLATE_ARGS="--writeups-only --min-votes 10"   # ...plus popular threads
-#   TRANSLATE_ARGS="--skip-writeups"                  # discussions only
 TRANSLATE_ARGS=""
-TRANSLATE_ARGS=""
-
-# Browsable HTML export of the translations (figures inlined, dark/light aware).
-# Written outside the repo so it is never committed by accident.
 TRANSLATE_HTML=1
-TRANSLATE_HTML_DIR="$HOME/Downloads/${PREFIX}-research-ja"
+# Optional absolute destination for the browsable export.
+# TRANSLATE_HTML_DIR="/absolute/path/to/research-ja-html"
+# If you customize JA_DIR, update permissions.ask in .claude/settings.json too.
 
-# Paths the translate job commits. Includes research/rendered and research/assets
-# because the translation is meaningless without the English original it was made
-# from and the figures both sides point at.
-TRANSLATE_PATHS="docs/research-ja research/rendered research/assets research/translate_manifest.json"
+# Optional override for the corpus/translation paths committed by the job.
+# TRANSLATE_PATHS="docs/research-ja research/rendered research/assets research/.jina_raw research/translate_manifest.json"

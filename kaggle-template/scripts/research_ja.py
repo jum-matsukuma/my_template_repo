@@ -144,7 +144,7 @@ def load_json(p: Path, default=None):
 # --------------------------------------------------------------------------
 # markdown: figure extraction with balanced-paren URLs
 # --------------------------------------------------------------------------
-def find_images(text: str):
+def find_images(text: str, remote_only: bool = True):
     """Yield (whole_match, alt, url) for every markdown image.
 
     Written by hand rather than with `!\\[[^\\]]*\\]\\(([^)]+)\\)` because Kaggle
@@ -171,7 +171,7 @@ def find_images(text: str):
         if depth != 0 or j >= len(text) or text[j] != ")":
             continue
         url = text[i:j].strip()
-        if url.startswith("http"):
+        if not remote_only or url.startswith("http"):
             out.append((text[m.start() : j + 1], m.group(1), url))
     return out
 
@@ -213,16 +213,8 @@ def localize_images(doc: str, assets_dir: Path, rel_prefix: str):
             missing += 1
         records.append({"url": u, "file": f"{rel_prefix}/{name}" if ok else None})
 
-    # Drop figures this document no longer references. Without this an image
-    # that the author removed -- or that turned out to be page furniture -- stays
-    # committed forever, and the daily diff keeps implying it is still in use.
-    if assets_dir.is_dir():
-        keep = {Path(r["file"]).name for r in records if r["file"]}
-        for stale in assets_dir.iterdir():
-            if stale.is_file() and stale.name not in keep:
-                stale.unlink()
-        if not any(assets_dir.iterdir()):
-            assets_dir.rmdir()
+    # Retain older figures: a translation waiting for regeneration can still
+    # reference them. Pruning requires reference checks across both corpora.
 
     by_url = {r["url"]: r for r in records}
     for whole, alt, u in found:
@@ -246,20 +238,60 @@ def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (s or "").lower())
 
 
+# The competition chrome the reader emits when it returns the page instead of
+# the post: cookie notice, org line, banner image, competition heading, tab
+# strip. Captured from a real shell response, not guessed.
+_CHROME_PATTERNS = [
+    re.compile(r"Kaggle uses cookies from Google.*?(?:\n|$)", re.S),
+    re.compile(r"\[Learn more\]\(https://www\.kaggle\.com/cookies\)"),
+    re.compile(r"OK, Got it\."),
+    re.compile(r"\[\]\(https://www\.kaggle\.com/organizations/[^)]*\)"),
+    re.compile(r"^.*·\s*Featured[^\n]*Competition\s*·[^\n]*$", re.M),
+    re.compile(
+        r"!\[Image \d+\]\(https://www\.kaggle\.com/competitions/\d+/images/header\)"
+    ),
+    # the tab strip: several adjacent links into the same competition
+    re.compile(
+        r"(?:\[(?:Overview|Data|Code|Models|Discussion|Leaderboard|Rules)\]"
+        r"\(https://www\.kaggle\.com/competitions/[^)]*\)){2,}"
+    ),
+]
+
+
 def has_post(raw: str, title: str | None) -> bool:
     """Did this render actually capture the post, or just the page around it?
 
     Measured failure mode: the reader intermittently returns the competition
     shell -- cookie banner, org line, competition banner, tab strip -- with the
-    discussion body never hydrated. It is ~1.5KB, contains "URL Source:", and so
+    discussion body never hydrated. It is ~1.1KB, contains "URL Source:", and so
     passes every structural check, which is how a byte-size threshold lets a
-    bodyless page through. Its giveaway is the `Title:` line, which names the
-    competition rather than the thread. So the topic title is the check.
+    bodyless page through.
+
+    This used to test whether the topic title appeared in the render. That is
+    wrong in the common case and it cost 13 of 62 documents on a live corpus:
+    when the reader's readability path SUCCEEDS it returns the post body alone,
+    with no thread title anywhere and a `Title:` line naming the competition --
+    indistinguishable, by that test, from the shell. Verified by hand against
+    the reader: bodies of 940B, 2490B and 2958B were all being discarded.
+
+    So the question asked here is "is there a post body", not "is the title
+    present". The title stays as a fast positive signal; when it is absent the
+    chrome is stripped and what remains has to be actual prose.
     """
-    if not title:
-        return True
-    t = _norm(title)[:40]
-    return bool(t) and t in _norm(raw)
+    if title:
+        t = _norm(title)[:40]
+        if t and t in _norm(raw):
+            return True
+
+    body = raw.split("Markdown Content:", 1)[-1]
+    for pat in _CHROME_PATTERNS:
+        body = pat.sub(" ", body)
+    # A heading that merely repeats the competition name is chrome too.
+    body = re.sub(r"^#{1,6}\s*.*$", " ", body, flags=re.M) if not title else body
+    # Link targets are not prose: [text](url) -> text
+    body = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", body)
+    body = re.sub(r"https?://\S+", " ", body)
+    return len(" ".join(body.split())) >= 200
 
 
 def jina_fetch(url: str, api_key: str | None, attempts: int = 3, title=None):
@@ -306,27 +338,92 @@ TAB_BAR_RE = re.compile(r"^.*\]\([^)]*/overview\).*\]\([^)]*/leaderboard\).*$", 
 # Where the page stops being the post and starts being the reply thread. The CLI
 # is the authority on replies (it reports 11 where this page renders 9), so
 # everything from here down is dropped and re-added from JSON.
+# `(?:^|\n)` rather than `\n`: when the post body is empty, the leading-chrome
+# sweep above removes the byline and thread title, leaving the sign-in line at
+# position 0 with no newline in front of it. Anchored on `\n` alone the cut
+# never fired and "Please sign in to reply to this topic." was stored as the
+# post body -- observed on 737899, a thread whose author posted only a title.
 BODY_END_RE = re.compile(
-    r"\n(?:Please \[sign in\]\([^)]*\) to reply to this topic\.|"
+    r"(?:^|\n)(?:Please \[sign in\]\([^)]*\) to reply to this topic\.|"
     r"##\s+\d[\d,]*\s+Comments?\s*$|"
     r"comment\s*$)",
     re.M,
 )
 
 
-def clean_body(raw: str) -> str:
+# Chrome that can lead the body when none of the structural anchors below are
+# present. Each is matched only while it is the FIRST line left, so a phrase
+# that legitimately appears inside a post is never touched.
+_LEAD_CHROME = [
+    re.compile(r"Kaggle uses cookies from Google[^\n]*"),
+    re.compile(r"\[Learn more\]\(https://www\.kaggle\.com/cookies\)"),
+    re.compile(r"OK, Got it\."),
+    re.compile(r"\[\]\(https://www\.kaggle\.com/organizations/[^)]*\)"),
+    re.compile(r"[^\n]*·[^\n]*Competition[^\n]*·[^\n]*"),  # org / banner line
+    re.compile(r"!\[Image \d+\]\([^)]*/images/header\)"),
+    re.compile(r"\[\]\(https://www\.kaggle\.com/[A-Za-z0-9_.-]+\)"),  # avatar link
+    re.compile(
+        r"\[[^\]]*\]\(https://www\.kaggle\.com/[A-Za-z0-9_.-]+\)"
+        r"\s*·[^\n]*Posted[^\n]*"
+    ),  # byline
+    re.compile(r"(?:arrow_drop_up|more_vert|comment)\s*[\d,]*"),
+]
+
+
+def clean_body(raw: str, title: str | None = None) -> str:
+    """Strip the page around the post, leaving the post.
+
+    The reader returns three shapes and only one of them is clean. The
+    structural anchors (tab strip, byline glyphs) fire on the full-page shape,
+    but a third shape arrives with the cookie sentence and competition banner
+    yet WITHOUT the `OK, Got it.` tail or the tab strip -- so every anchor
+    missed and the furniture was stored verbatim into research/rendered/, which
+    is the agent-facing canonical text. Hence the leading-line sweep below.
+    """
+    comp = None
+    m = re.match(r"Title:\s*(.+)", raw)
+    if m:
+        comp = re.sub(r"\s*\|\s*Kaggle\s*$", "", m.group(1)).strip()
+
     i = raw.find("Markdown Content:")
     if i >= 0:
         raw = raw[i + len("Markdown Content:") :]
     raw = re.sub(
         r"Kaggle uses cookies from Google.*?OK, Got it\.\s*", "", raw, flags=re.S
     )
+
+    # The competition name as an h2 is the last piece of the page header; the
+    # post always starts below it.
+    if comp:
+        m = re.search(rf"^##\s+{re.escape(comp)}\s*$", raw, re.M)
+        if m:
+            raw = raw[m.end() :]
+
     m = TAB_BAR_RE.search(raw)
     if m:
         raw = raw[m.end() :]
     m = BODY_START_RE.search(raw)
     if m:
         raw = raw[m.end() :]
+
+    # Whatever furniture is still leading, drop it line by line.
+    lines = raw.split("\n")
+    while lines:
+        first = lines[0].strip()
+        if not first:
+            lines.pop(0)
+            continue
+        if any(p.fullmatch(first) for p in _LEAD_CHROME):
+            lines.pop(0)
+            continue
+        # the thread title repeated as a heading, which the document header
+        # already carries
+        if title and re.fullmatch(rf"#{{1,6}}\s*{re.escape(title.strip())}", first):
+            lines.pop(0)
+            continue
+        break
+    raw = "\n".join(lines)
+
     m = BODY_END_RE.search(raw)
     if m:
         raw = raw[: m.start()]
@@ -361,6 +458,18 @@ def html_to_md(s: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", s).strip()
 
 
+def flatten_comments(comments: list) -> list[dict]:
+    """Keep nested technical replies in their original parent-first order."""
+    records = []
+    for comment in comments:
+        if not isinstance(comment, dict):
+            continue
+        if comment.get("content") or comment.get("authorName"):
+            records.append({k: v for k, v in comment.items() if k != "replies"})
+        records.extend(flatten_comments(comment.get("replies") or []))
+    return records
+
+
 def comments_section(comments: list) -> str:
     """The reply thread, rendered as the tail of the document it belongs to.
 
@@ -369,6 +478,7 @@ def comments_section(comments: list) -> str:
     three replies down, and a reader who has to open a second file to find it
     mostly does not.
     """
+    comments = flatten_comments(comments)
     if not comments:
         return ""
     out = [f"\n\n---\n\n## Comments ({len(comments)})\n"]
@@ -425,7 +535,8 @@ def prep(a) -> int:
     research = load_json(out / "manifest.json", {}) or {}
     m_tp = research.get("topics") or {}
     m_wu = research.get("writeups") or {}
-    if not m_tp and not m_wu:
+    m_kc = research.get("kernel_comments") or {}
+    if not m_tp and not m_wu and not m_kc:
         print(
             f"error: no fetched corpus in {out}/manifest.json -- run "
             "kaggle_research.py first",
@@ -454,6 +565,26 @@ def prep(a) -> int:
                 "json": out / "discussions" / f"{tid}.json",
             }
         )
+    if not a.writeups_only:
+        for ref, rec in m_kc.items():
+            if rec.get("notVisible") or not rec.get("threads"):
+                continue
+            notebook = (research.get("notebooks") or {}).get(ref) or {}
+            targets.append(
+                {
+                    "kind": "notebook",
+                    "key": "nb-" + ref.replace("/", "__"),
+                    "id": ref,
+                    "title": notebook.get("title") or ref,
+                    "author": ref.split("/")[0],
+                    "votes": int(notebook.get("totalVotes") or 0),
+                    "postDate": str(notebook.get("lastRunTime") or "")[:10],
+                    "url": f"https://www.kaggle.com/code/{ref}",
+                    "json": out
+                    / "kernel_comments"
+                    / (ref.replace("/", "__") + ".json"),
+                }
+            )
     if not a.skip_writeups:
         for key, rec in m_wu.items():
             if rec.get("gone") or not rec.get("path"):
@@ -464,7 +595,12 @@ def prep(a) -> int:
                     "key": f"wu-{slug(key.replace('/', '-'))}",
                     "id": key,
                     "title": key,
-                    "author": key.split("/")[0],
+                    "author": rec.get("authorName")
+                    or (
+                        key.split("/")[0]
+                        if not key.startswith("competitions/")
+                        else None
+                    ),
                     "votes": 0,
                     "postDate": (rec.get("fetched") or "")[:10],
                     "url": rec["url"],
@@ -479,9 +615,31 @@ def prep(a) -> int:
         prev = docs_state.get(key) or {}
 
         # --- body ---------------------------------------------------------
-        if t["kind"] == "writeup":
+        if t["kind"] == "notebook":
+            try:
+                threads = json.loads(t["json"].read_text())
+                if not isinstance(threads, list):
+                    raise ValueError("expected a list of notebook threads")
+                notebook_comments = []
+                for thread in threads:
+                    notebook_comments.append(thread.get("topic") or {})
+                    notebook_comments.extend(thread.get("comments") or [])
+                raw = "Notebook comment threads (source code is stored separately)."
+            except (OSError, ValueError, TypeError, AttributeError) as e:
+                errors.append(f"{key}: notebook comments unreadable ({e})")
+                continue
+        elif t["kind"] == "writeup":
             # Already rendered by kaggle_research.py; no network needed.
-            raw = Path(t["raw"]).read_text(errors="replace")
+            # Guarded: the manifest can name a file this machine does not have
+            # (fetched elsewhere, pruned, partial clone). An uncaught
+            # FileNotFoundError aborts the whole loop, and translate_manifest
+            # is only written at the end -- so every document rendered in that
+            # run loses its state entry and the nightly job redoes it forever.
+            try:
+                raw = Path(t["raw"]).read_text(errors="replace")
+            except OSError as e:
+                errors.append(f"{key}: writeup body unreadable ({e})")
+                continue
         else:
             raw_path = raw_dir / f"{key}.md"
             fresh = raw_path.exists() and raw_path.stat().st_size > 500
@@ -525,13 +683,23 @@ def prep(a) -> int:
                 raw = body
                 time.sleep(JINA_SLEEP)
 
-        body = clean_body(raw)
+        body = clean_body(raw, t.get("title"))
 
         # --- comments appended to the body they belong to -------------------
         comments = []
+        if t["kind"] == "notebook":
+            comments = flatten_comments(notebook_comments)
         if t["kind"] == "topic":
-            data = load_json(t["json"], {}) or {}
-            comments = data.get("comments") or []
+            try:
+                data = json.loads(t["json"].read_text())
+                if not isinstance(data, dict) or not isinstance(
+                    data.get("comments") or [], list
+                ):
+                    raise ValueError("expected a discussion object and comments list")
+            except (OSError, ValueError) as e:
+                errors.append(f"{key}: discussion replies unreadable ({e})")
+                continue
+            comments = flatten_comments(data.get("comments") or [])
             declared = (m_tp.get(t["id"]) or {}).get("commentCount")
             if declared is not None and len(comments) < int(declared or 0):
                 warnings.append(
@@ -539,13 +707,17 @@ def prep(a) -> int:
                 )
 
         provenance = (
-            "Body rendered via r.jina.ai; replies via the official Kaggle CLI."
+            "Comment roots and replies via the official Kaggle SDK."
+            if t["kind"] == "notebook"
+            else "Body rendered via r.jina.ai; replies via the official Kaggle CLI."
             if t["kind"] == "topic"
             else "Rendered via r.jina.ai. Kaggle writeups have no reply thread."
         )
         # A writeup has no reply surface at all, so "Comments: 0" would read as
         # "nobody replied" rather than "there is nowhere to reply".
-        n_comments = f" / **Comments**: {len(comments)}" if t["kind"] == "topic" else ""
+        n_comments = (
+            f" / **Comments**: {len(comments)}" if t["kind"] != "writeup" else ""
+        )
         header = (
             f"# {t['title']}\n\n"
             f"> **Author**: {t['author'] or '?'} / **Posted**: {t['postDate'] or '?'}"
@@ -829,6 +1001,36 @@ def mark(a) -> int:
     if rec is None:
         print(f"mark: unknown key {a.key}", file=sys.stderr)
         return 1
+    dest = Path(a.docs) / f"{a.key}.ja.md"
+    if not dest.is_file() or not dest.read_text().strip():
+        print(f"mark: missing or empty translation {dest}", file=sys.stderr)
+        return 1
+    try:
+        source = Path(rec["src"]).read_text()
+        translation = dest.read_text()
+    except (KeyError, OSError) as e:
+        print(f"mark: source/translation unreadable ({e})", file=sys.stderr)
+        return 1
+
+    # Detect common truncation/summarization failures before calling a document
+    # translated. This checks structure, not the linguistic accuracy of prose.
+    def structure(text):
+        prose = re.sub(r"^```[^\n]*\n.*?^```[^\n]*$", "", text, flags=re.M | re.S)
+        return (
+            re.findall(r"^(#{1,6})\s", prose, re.M),
+            len(re.findall(r"^\s*\|.*\|\s*$", prose, re.M)),
+            sorted(
+                Path(urllib.parse.urlparse(url).path).name
+                for _, _, url in find_images(text, remote_only=False)
+            ),
+            re.findall(r"^```[^\n]*\n(.*?)^```[^\n]*$", text, re.M | re.S),
+        )
+
+    if structure(source) != structure(translation):
+        print(
+            f"mark: headings, tables, figures or code differ in {dest}", file=sys.stderr
+        )
+        return 1
     rec["translated"] = {"srcSha": rec.get("srcSha"), "at": date.today().isoformat()}
     path.write_text(json.dumps(state, indent=2, ensure_ascii=False))
     print(f"mark: {a.key} recorded as translated at sha {rec.get('srcSha')}")
@@ -1062,6 +1264,10 @@ def html(a) -> int:
         )
         md = re.sub(r"\((?:\.\./)+[^)]*?/assets/", "(assets/", md)
         md = md.replace(".ja.md)", ".ja.html)").replace("(README.md)", "(index.html)")
+        # Reader output keeps Kaggle-internal links site-relative (for example,
+        # user profiles such as /cpmpml).  They must be absolute in the
+        # standalone export or the integrity check mistakes them for files.
+        md = re.sub(r"\]\((/(?!/)[^)\s]+)\)", r"](https://www.kaggle.com\1)", md)
         # Anything still pointing at a .md is a repo path (the HUMAN-ONLY
         # banner's link back to the English original). The export is a
         # standalone tree, so that link cannot resolve -- keep the text, drop
@@ -1089,7 +1295,7 @@ def html(a) -> int:
     # someone scrolls, and by then nobody remembers which run produced it.
     broken = 0
     for p in dest.glob("*.html"):
-        for ref in re.findall(r'(?:src|href)="((?!https?:|#)[^"]+)"', p.read_text()):
+        for ref in re.findall(r'(?:src|href)="((?!https?:|//|#)[^"]+)"', p.read_text()):
             if not (dest / urllib.parse.unquote(ref.split("#")[0])).exists():
                 broken += 1
     print(
