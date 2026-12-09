@@ -211,11 +211,12 @@ python3 scripts/research_ja.py pending --out research --docs docs/research-ja
 [保存・翻訳ガイド](.claude/skills/kaggle/research-ja-translation.md) を参照。
 このリポジトリ内で試すときは `scripts/` を `kaggle-template/scripts/` に置き換える。
 
-### Unattended daily fetch (optional)
+### Unattended daily jobs (optional)
 
-`.claude/ops/` runs that fetch on a schedule via launchd and publishes each day's
-diff as a **draft PR**. Opt-in — nothing is scheduled until you create `ops.conf`
-and run `install.sh`. Setup, safety properties and teardown are in
+`.claude/ops/` runs research, optional Japanese translation and documentation
+fact-checks via launchd, publishing results as draft PRs. Nothing is scheduled
+until you create `ops.conf` and run `install.sh`; translation additionally requires
+`TRANSLATE_ENABLED=1`. Setup, safety properties and teardown are in
 **`.claude/ops/README.md`**.
 
 ### Example Instructions for Claude Code

@@ -193,7 +193,7 @@ project-root/
 │   ├── agents/         # Custom agent definitions
 │   │   ├── code-reviewer.md
 │   │   └── codex-reviewer.md
-│   ├── commands/       # Slash commands (/pr, /kaggle-research, /codex-review, ...)
+│   ├── commands/       # Slash commands (/pr, /kaggle-research, /research-ja, /codex-review, ...)
 │   ├── hooks/          # notify.sh / format.sh / pr-review-nudge.sh
 │   ├── ops/            # 無人の定期ジョブ (launchd → draft PR)。opt-in
 │   │   └── README.md

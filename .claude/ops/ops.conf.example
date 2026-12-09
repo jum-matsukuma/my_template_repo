@@ -62,3 +62,6 @@ TRANSLATE_HTML=1
 # Optional absolute destination for the browsable export.
 # TRANSLATE_HTML_DIR="/absolute/path/to/research-ja-html"
 # If you customize JA_DIR, update permissions.ask in .claude/settings.json too.
+
+# Optional override for the corpus/translation paths committed by the job.
+# TRANSLATE_PATHS="docs/research-ja research/rendered research/assets research/.jina_raw research/translate_manifest.json"

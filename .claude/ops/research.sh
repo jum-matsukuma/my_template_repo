@@ -116,7 +116,7 @@ fi
 # --- is there anything to commit? ------------------------------------------
 CHANGED=0
 # shellcheck disable=SC2086
-git diff --quiet -- $COMMIT_PATHS 2>/dev/null || CHANGED=1
+git diff --quiet HEAD -- $COMMIT_PATHS 2>/dev/null || CHANGED=1
 # shellcheck disable=SC2086
 [ -n "$(git ls-files --others --exclude-standard -- $COMMIT_PATHS 2>/dev/null)" ] && CHANGED=1
 

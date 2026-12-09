@@ -1,7 +1,10 @@
 {
   "permissions": {
     "defaultMode": "acceptEdits",
-    "ask": ["Read(./docs/research-ja/**)"],
+    "ask": [
+      "Read(./docs/research-ja/**)",
+      "Read(./docs/*-ja/**)"
+    ],
     "allow": [
       "Read",
       "Bash(npm test)",
@@ -43,7 +46,10 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "bash .claude/hooks/pr-review-nudge.sh" }
+          {
+            "type": "command",
+            "command": "bash .claude/hooks/pr-review-nudge.sh"
+          }
         ]
       }
     ],
@@ -51,14 +57,20 @@
       {
         "matcher": "Edit|Write",
         "hooks": [
-          { "type": "command", "command": "bash .claude/hooks/format.sh" }
+          {
+            "type": "command",
+            "command": "bash .claude/hooks/format.sh"
+          }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "bash .claude/hooks/notify.sh" }
+          {
+            "type": "command",
+            "command": "bash .claude/hooks/notify.sh"
+          }
         ]
       }
     ]
